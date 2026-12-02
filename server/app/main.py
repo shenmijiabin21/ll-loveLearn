@@ -10,7 +10,17 @@ from sqlalchemy import select, text
 from . import models  # noqa: F401
 from .config import settings
 from .database import Base, SessionLocal, engine
-from .routers import admin, auth, children, grade, journal, live, presence
+from .routers import (
+    admin,
+    analytics,
+    auth,
+    children,
+    grade,
+    journal,
+    live,
+    presence,
+    tts,
+)
 from .security import hash_password
 
 log = logging.getLogger("uvicorn.error")
@@ -68,10 +78,13 @@ app.include_router(auth.router)
 app.include_router(children.router)
 app.include_router(journal.router)
 app.include_router(presence.router)
+app.include_router(analytics.router)
 app.include_router(grade.router)
 app.include_router(admin.router)
 # 家长端实时通道（WebSocket）：/ws/live?token=...
 app.include_router(live.router)
+# 朗读（Kokoro 中文语音，离线预生成为主）
+app.include_router(tts.router)
 
 
 @app.get("/health")

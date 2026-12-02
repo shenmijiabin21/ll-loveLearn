@@ -42,6 +42,10 @@ class PracticePresence with WidgetsBindingObserver {
   bool _started = false;
   bool _done = false;
 
+  /// 是否还在默写页。孩子点回首页时就置 false 并立刻上报，
+  /// 家长端因此不会继续显示「正在练习」。
+  bool _inPractice = true;
+
   int _strokes = 0;
   int _awayCount = 0;
   DateTime? _awaySince;
@@ -53,6 +57,7 @@ class PracticePresence with WidgetsBindingObserver {
     _strokes = 0;
     _lastStroke = null;
     _done = false;
+    _inPractice = true;
     if (_started) {
       _flush();
       return;
@@ -124,6 +129,7 @@ class PracticePresence with WidgetsBindingObserver {
       awaySeconds: away.inSeconds.clamp(0, 86400 * 7),
       activeSeconds: active.inSeconds.clamp(0, 86400 * 7),
       done: _done,
+      inPractice: _inPractice,
     );
   }
 
@@ -140,16 +146,23 @@ class PracticePresence with WidgetsBindingObserver {
   void finish() {
     if (!_started) return;
     _done = true;
+    _inPractice = false;
     _practiceId = null;
     _flush();
     stop(keepDone: true);
   }
 
+  /// 离开默写页（返回首页 / 提交后 / 页面销毁）。
+  ///
+  /// 停报之前先上报一次「我不在默写页了」，否则家长端会一直看到
+  /// 「正在练习」，直到心跳超时才变离线。
   void stop({bool keepDone = false}) {
     if (!_started) return;
     // 停报之前先结算当前这段离开，否则最后一次离开的时长会丢
     _closeAway();
-    if (!keepDone) _flush();
+    _inPractice = false;
+    if (!keepDone) _practiceId = null;
+    _flush();
     _timer?.cancel();
     _timer = null;
     _clock.stop();

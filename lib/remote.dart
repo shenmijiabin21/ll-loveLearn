@@ -173,8 +173,50 @@ class ApiClient {
     };
   }
 
+  /// 取服务端朗读音频（Kokoro 中文语音）。
+  ///
+  /// 拿不到（超时 / 未预生成 / 服务不可用）返回 null，由调用方退回浏览器语音。
+  /// 超时给得比较短：孩子等不起，宁可先用机器音顶上。
+  Future<Uint8List?> ttsAudio(
+    String text, {
+    String? voice,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final query = StringBuffer('text=${Uri.encodeQueryComponent(text)}');
+    if (voice != null && voice.isNotEmpty) {
+      query.write('&voice=${Uri.encodeQueryComponent(voice)}');
+    }
+    try {
+      final response = await http
+          .get(_uri('/tts?$query'), headers: _headers)
+          .timeout(timeout);
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
+      return response.bodyBytes;
+    } on Object {
+      return null;
+    }
+  }
+
   Future<ChildPresence> childPresence(String childId) async =>
       ChildPresence.fromJson(await get('/children/$childId/presence'));
+
+  /// 家长端统计：按练习、按词语、按单字三层汇总（不含笔迹，首屏很快）
+  Future<ChildAnalytics> childAnalytics(String childId) async =>
+      ChildAnalytics.fromJson(await get('/children/$childId/analytics'));
+
+  /// 某个词语 / 某个字的练习记录，按时间倒序，带原笔迹
+  Future<WordAttempts> wordAttempts(
+    String childId, {
+    String? phrase,
+    String? char,
+  }) async {
+    final query = phrase != null
+        ? 'phrase=${Uri.encodeQueryComponent(phrase)}'
+        : 'char=${Uri.encodeQueryComponent(char!)}';
+    return WordAttempts.fromJson(
+      await get('/children/$childId/attempts?$query'),
+    );
+  }
 
   /// 家长端实时通道地址（ws/wss）。非 Web 平台没有 WebSocket 实现，返回 null。
   ///
@@ -419,6 +461,7 @@ class PresenceReport {
     this.awaySeconds = 0,
     this.activeSeconds = 0,
     this.done = false,
+    this.inPractice = true,
   });
 
   final String date;
@@ -436,6 +479,10 @@ class PresenceReport {
   final int activeSeconds;
   final bool done;
 
+  /// 是否还在默写页。点回首页后为 false，服务端据此给出「没在练习」，
+  /// 而不是继续显示「正在练习」。
+  final bool inPractice;
+
   Map<String, dynamic> toJson() => {
     'date': date,
     if (practiceId != null) 'practice_id': practiceId,
@@ -447,6 +494,7 @@ class PresenceReport {
     'away_seconds': awaySeconds,
     'active_seconds': activeSeconds,
     'done': done,
+    'in_practice': inPractice,
   };
 }
 
@@ -462,6 +510,7 @@ class ChildPresence {
     this.awaySeconds = 0,
     this.activeSeconds = 0,
     this.done = false,
+    this.inPractice = true,
   });
 
   factory ChildPresence.fromJson(Object? value) {
@@ -477,12 +526,13 @@ class ChildPresence {
       awaySeconds: pick('away_seconds') ?? 0,
       activeSeconds: pick('active_seconds') ?? 0,
       done: m['done'] == true,
+      inPractice: m['in_practice'] != false,
     );
   }
 
   final String childId;
 
-  /// practicing / idle / away / done / offline
+  /// practicing / idle / away / paused / done / offline
   final String state;
   final int? onlineSeconds;
   final int? awaySecondsNow;
@@ -491,6 +541,7 @@ class ChildPresence {
   final int awaySeconds;
   final int activeSeconds;
   final bool done;
+  final bool inPractice;
 
   bool get isPracticing => state == 'practicing';
 
@@ -503,6 +554,7 @@ class ChildPresence {
     'practicing' => '正在练习${_minutes(activeSeconds)}',
     'idle' => '开着页面但没在写${_minutes(activeSeconds)}',
     'away' => '已离开页面${_minutes(activeSeconds)}',
+    'paused' => '没在练习（已回到首页）',
     'done' => '今天已完成',
     _ => '不在页面',
   };
@@ -543,6 +595,297 @@ class LiveProgress {
   }
 }
 
+/// 一组判定计数。正确率只按「正确 + 错字」算：待确认还没人核对，不能进分母。
+class VerdictTally {
+  const VerdictTally({
+    this.total = 0,
+    this.correct = 0,
+    this.wrong = 0,
+    this.blank = 0,
+    this.pending = 0,
+    this.accuracy,
+  });
+
+  factory VerdictTally.fromJson(Object? value) {
+    final m = value as Map<String, dynamic>;
+    int pick(String key) => (m[key] as num?)?.toInt() ?? 0;
+    return VerdictTally(
+      total: pick('total'),
+      correct: pick('correct'),
+      wrong: pick('wrong'),
+      blank: pick('blank'),
+      pending: pick('pending'),
+      accuracy: (m['accuracy'] as num?)?.toInt(),
+    );
+  }
+
+  final int total;
+  final int correct;
+  final int wrong;
+  final int blank;
+  final int pending;
+  final int? accuracy;
+
+  bool get isEmpty => total == 0;
+  bool get graded => correct + wrong > 0;
+}
+
+/// 一组的统计（一天一组每日听写，或一次重点复习）
+class PracticeStat extends VerdictTally {
+  const PracticeStat({
+    super.total,
+    super.correct,
+    super.wrong,
+    super.blank,
+    super.pending,
+    super.accuracy,
+    this.id = '',
+    this.date = '',
+    this.kind = '',
+  });
+
+  factory PracticeStat.fromJson(Object? value) {
+    final tally = VerdictTally.fromJson(value);
+    final m = value as Map<String, dynamic>;
+    return PracticeStat(
+      total: tally.total,
+      correct: tally.correct,
+      wrong: tally.wrong,
+      blank: tally.blank,
+      pending: tally.pending,
+      accuracy: tally.accuracy,
+      id: (m['id'] as String?) ?? '',
+      date: (m['date'] as String?) ?? '',
+      kind: (m['kind'] as String?) ?? '',
+    );
+  }
+
+  final String id;
+  final String date;
+  final String kind;
+
+  String get shortDate => date.length >= 10 ? date.substring(5) : date;
+}
+
+/// 单个词语的累计表现
+class WordStat extends VerdictTally {
+  const WordStat({
+    super.total,
+    super.correct,
+    super.wrong,
+    super.blank,
+    super.pending,
+    super.accuracy,
+    this.phrase = '',
+    this.attempts = 0,
+    this.lastDate = '',
+  });
+
+  factory WordStat.fromJson(Object? value) {
+    final tally = VerdictTally.fromJson(value);
+    final m = value as Map<String, dynamic>;
+    return WordStat(
+      total: tally.total,
+      correct: tally.correct,
+      wrong: tally.wrong,
+      blank: tally.blank,
+      pending: tally.pending,
+      accuracy: tally.accuracy,
+      phrase: (m['phrase'] as String?) ?? '',
+      attempts: (m['attempts'] as num?)?.toInt() ?? 0,
+      lastDate: (m['last_date'] as String?) ?? '',
+    );
+  }
+
+  final String phrase;
+  final int attempts;
+  final String lastDate;
+}
+
+/// 单个汉字的累计表现（由逐格判定汇总）
+class CharStat extends VerdictTally {
+  const CharStat({
+    super.total,
+    super.correct,
+    super.wrong,
+    super.blank,
+    super.pending,
+    super.accuracy,
+    this.char = '',
+    this.attempts = 0,
+    this.lastDate = '',
+    this.phrases = const [],
+  });
+
+  factory CharStat.fromJson(Object? value) {
+    final tally = VerdictTally.fromJson(value);
+    final m = value as Map<String, dynamic>;
+    return CharStat(
+      total: tally.total,
+      correct: tally.correct,
+      wrong: tally.wrong,
+      blank: tally.blank,
+      pending: tally.pending,
+      accuracy: tally.accuracy,
+      char: (m['char'] as String?) ?? '',
+      attempts: (m['attempts'] as num?)?.toInt() ?? 0,
+      lastDate: (m['last_date'] as String?) ?? '',
+      phrases: [
+        for (final item in (m['phrases'] as List? ?? []))
+          if (item is String) item,
+      ],
+    );
+  }
+
+  final String char;
+  final int attempts;
+  final String lastDate;
+  final List<String> phrases;
+}
+
+/// 家长端整个统计面板的数据
+class ChildAnalytics {
+  const ChildAnalytics({
+    required this.childId,
+    required this.childName,
+    required this.totals,
+    this.practiceDays = 0,
+    this.last,
+    this.practices = const [],
+    this.words = const [],
+    this.chars = const [],
+  });
+
+  factory ChildAnalytics.fromJson(Object? value) {
+    final m = value as Map<String, dynamic>;
+    return ChildAnalytics(
+      childId: (m['child_id'] as String?) ?? '',
+      childName: (m['child_name'] as String?) ?? '',
+      totals: VerdictTally.fromJson(m['totals']),
+      practiceDays: (m['practice_days'] as num?)?.toInt() ?? 0,
+      last: m['last'] == null ? null : PracticeStat.fromJson(m['last']),
+      practices: [
+        for (final item in (m['practices'] as List? ?? []))
+          PracticeStat.fromJson(item),
+      ],
+      words: [
+        for (final item in (m['words'] as List? ?? [])) WordStat.fromJson(item),
+      ],
+      chars: [
+        for (final item in (m['chars'] as List? ?? [])) CharStat.fromJson(item),
+      ],
+    );
+  }
+
+  final String childId;
+  final String childName;
+  final VerdictTally totals;
+  final int practiceDays;
+
+  /// 最近一组（家长口中的「本次练习」）
+  final PracticeStat? last;
+  final List<PracticeStat> practices;
+  final List<WordStat> words;
+  final List<CharStat> chars;
+}
+
+/// 一次作答的原笔迹记录
+class WordAttempt {
+  const WordAttempt({
+    required this.date,
+    required this.phrase,
+    required this.verdict,
+    this.practiceId = '',
+    this.kind = '',
+    this.charIndex,
+    this.automatic,
+    this.override,
+    this.cellVerdicts = const [],
+    this.cells = const [],
+    this.practiceIndex = 0,
+    this.practiceTotal = 0,
+  });
+
+  factory WordAttempt.fromJson(Object? value) {
+    final m = value as Map<String, dynamic>;
+    final rawCells = m['cells'] as List? ?? [];
+    return WordAttempt(
+      date: (m['date'] as String?) ?? '',
+      practiceId: (m['practice_id'] as String?) ?? '',
+      kind: (m['kind'] as String?) ?? '',
+      phrase: (m['phrase'] as String?) ?? '',
+      charIndex: (m['char_index'] as num?)?.toInt(),
+      verdict: (m['verdict'] as String?) ?? 'pending',
+      automatic: m['automatic'] as String?,
+      override: m['override'] as String?,
+      cellVerdicts: [
+        for (final item in (m['cell_verdicts'] as List? ?? []))
+          if (item is String) item,
+      ],
+      cells: <Ink>[
+        for (final cell in rawCells)
+          <List<InkPoint>>[
+            for (final stroke in (cell as List? ?? []))
+              <InkPoint>[
+                for (final point in (stroke as List? ?? []))
+                  if (point is List && point.length >= 3)
+                    InkPoint(
+                      (point[0] as num).toDouble(),
+                      (point[1] as num).toDouble(),
+                      (point[2] as num).toInt(),
+                    ),
+              ],
+          ],
+      ],
+      practiceIndex: (m['practice_index'] as num?)?.toInt() ?? 0,
+      practiceTotal: (m['practice_total'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String date;
+  final String practiceId;
+  final String kind;
+  final String phrase;
+  final int? charIndex;
+  final String verdict;
+  final String? automatic;
+  final String? override;
+  final List<String> cellVerdicts;
+
+  /// 逐字笔迹：每个字一份 [Ink]（一串笔画）
+  final List<Ink> cells;
+  final int practiceIndex;
+  final int practiceTotal;
+
+  /// 判定枚举；未知取值（例如以后新增的状态）返回 null，界面按「待确认」显示
+  Verdict? get verdictValue {
+    for (final item in Verdict.values) {
+      if (item.name == verdict) return item;
+    }
+    return null;
+  }
+}
+
+class WordAttempts {
+  const WordAttempts({this.phrase, this.char, this.attempts = const []});
+
+  factory WordAttempts.fromJson(Object? value) {
+    final m = value as Map<String, dynamic>;
+    return WordAttempts(
+      phrase: m['phrase'] as String?,
+      char: m['char'] as String?,
+      attempts: [
+        for (final item in (m['attempts'] as List? ?? []))
+          WordAttempt.fromJson(item),
+      ],
+    );
+  }
+
+  final String? phrase;
+  final String? char;
+  final List<WordAttempt> attempts;
+}
+
 class ParentInfo {
   ParentInfo({
     required this.id,
@@ -550,7 +893,6 @@ class ParentInfo {
     required this.name,
     required this.children,
   });
-
   factory ParentInfo.fromJson(Object? value) {
     final m = value as Map<String, dynamic>;
     return ParentInfo(

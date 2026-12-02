@@ -136,6 +136,11 @@ class Presence(Base):
     done: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false"
     )
+    # 当前是否还在默写页：孩子点「返回首页」后为 False，
+    # 这样家长端立刻显示「没在练习」，而不是继续显示正在练习
+    in_practice: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true"
+    )
     # 以下为客户端累计值，服务端只取最大值，重复/乱序上报不会把数字改小
     strokes: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     away_count: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")

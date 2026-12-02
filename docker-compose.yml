@@ -32,6 +32,13 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       # 留空则随机生成并打印到启动日志，登录后请立即修改
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # 朗读：模型放只读目录，预生成的 WAV 缓存放可写目录
+      TTS_DIR: /app/tts-assets
+      TTS_CACHE_DIR: /app/tts-cache
+      TTS_VOICE: ${TTS_VOICE:-zf_001}
+    volumes:
+      - ${TTS_MODEL_DIR:-./tts-assets}:/app/tts-assets:ro
+      - ${TTS_CACHE_HOST_DIR:-./tts-cache}:/app/tts-cache
     depends_on:
       db:
         condition: service_healthy

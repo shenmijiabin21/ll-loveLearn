@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'analytics.dart';
 import 'controller.dart';
+import 'device.dart';
 import 'domain.dart';
 import 'live.dart';
 import 'main.dart';
@@ -519,6 +521,10 @@ class WebApp extends ConsumerWidget {
           graderProvider.overrideWith((ref) => WebGrader(session.api!)),
           // 学生练习时把心跳/进度上报给服务端，家长端通过 WebSocket 实时看到
           presenceProvider.overrideWithValue(session.practicePresence),
+          // 朗读优先用服务端 Kokoro 音频，失败再退回浏览器语音
+          speechProvider.overrideWithValue(
+            Speech(audio: (text) => session.api!.ttsAudio(text)),
+          ),
         ],
         // 学生端不显示「设置」：字库/进度等练习设置由家长端负责
         child: _wrap(const Dashboard(showSettings: false)),
@@ -531,6 +537,10 @@ class WebApp extends ConsumerWidget {
         overrides: [
           controllerProvider.overrideWith((ref) => session.controller!),
           apiClientProvider.overrideWithValue(session.api!),
+          // 「练习设置」里的试播也用服务端 Kokoro 音频，方便家长挑音色
+          speechProvider.overrideWithValue(
+            Speech(audio: (text) => session.api!.ttsAudio(text)),
+          ),
         ],
         child: _wrap(const ParentDetailScreen()),
       );
@@ -818,10 +828,12 @@ class _PresenceChip extends StatelessWidget {
       'practicing' => (verdictOk, Icons.edit_rounded),
       'idle' => (const Color(0xFFB26A00), Icons.hourglass_bottom_rounded),
       'away' => (const Color(0xFF8A6D3B), Icons.exit_to_app_rounded),
+      'paused' => (textMuted, Icons.home_rounded),
       'done' => (verdictOk, Icons.check_circle_rounded),
       _ => (textMuted, Icons.cloud_off_rounded),
     };
-    final step = progress?.label ?? '';
+    // 没在默写页时不显示题目进度，避免「第 2/6 题」误导家长以为还在写
+    final step = presence.state == 'paused' ? '' : (progress?.label ?? '');
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -871,16 +883,19 @@ class _Metric extends StatelessWidget {
   );
 }
 
-/// 家长查看单个学生：汇总 + 历史记录 + 重练
-class ParentDetailScreen extends ConsumerWidget {
+/// 家长查看单个学生：图形化统计 + 词语/单字下钻 + 历史记录 + 重练
+class ParentDetailScreen extends ConsumerStatefulWidget {
   const ParentDetailScreen({super.key});
 
-  Future<void> _confirmReset(
-    BuildContext context,
-    WidgetRef ref,
-    String childId,
-    String scope,
-  ) async {
+  @override
+  ConsumerState<ParentDetailScreen> createState() => _ParentDetailScreenState();
+}
+
+class _ParentDetailScreenState extends ConsumerState<ParentDetailScreen> {
+  /// 重置或刷新后换 key，让统计面板重新拉数据
+  int _reload = 0;
+
+  Future<void> _confirmReset(String childId, String scope) async {
     final label = scope == 'today' ? '今天的练习' : '全部练习记录';
     final ok = await showDialog<bool>(
       context: context,
@@ -901,17 +916,17 @@ class ParentDetailScreen extends ConsumerWidget {
     );
     if (ok == true) {
       await ref.read(webSessionProvider).resetChild(childId, scope);
+      if (!mounted) return;
+      setState(() => _reload++);
     }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final session = ref.watch(webSessionProvider);
     final controller = ref.watch(controllerProvider);
-    final summary = session.activeSummary;
     final child = session.activeChild;
     final history = controller.data.history;
-    final accuracy = summary?.accuracy;
     return Scaffold(
       appBar: AppBar(
         title: Text(child == null ? '练习情况' : '${child.name} 的练习情况'),
@@ -927,28 +942,13 @@ class ParentDetailScreen extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                if (summary != null)
-                  Panel(
-                    color: sage,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Wrap(
-                        spacing: 28,
-                        runSpacing: 12,
-                        children: [
-                          _Metric('${summary.practiceDays}', '练习天数'),
-                          _Metric('${summary.totalQuestions}', '累计题数'),
-                          _Metric(
-                            accuracy == null ? '—' : '$accuracy%',
-                            '正确率',
-                          ),
-                          _Metric('${summary.correct}', '正确'),
-                          _Metric('${summary.pending}', '待确认'),
-                        ],
-                      ),
-                    ),
+                // 图形化统计 + 词语/单字下钻（点进去能看到当时的笔迹）
+                if (child != null)
+                  ChildAnalyticsPane(
+                    key: ValueKey('analytics-$_reload-${child.id}'),
+                    childId: child.id,
                   ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 14),
                 Wrap(
                   spacing: 10,
                   runSpacing: 8,
@@ -956,24 +956,14 @@ class ParentDetailScreen extends ConsumerWidget {
                     FilledButton.icon(
                       onPressed: session.busy || child == null
                           ? null
-                          : () => _confirmReset(
-                              context,
-                              ref,
-                              child.id,
-                              'today',
-                            ),
+                          : () => _confirmReset(child.id, 'today'),
                       icon: const Icon(Icons.restart_alt),
                       label: const Text('重练今天'),
                     ),
                     OutlinedButton.icon(
                       onPressed: session.busy || child == null
                           ? null
-                          : () => _confirmReset(
-                              context,
-                              ref,
-                              child.id,
-                              'all',
-                            ),
+                          : () => _confirmReset(child.id, 'all'),
                       icon: const Icon(Icons.delete_sweep_outlined),
                       label: const Text('清空全部'),
                     ),
@@ -992,8 +982,8 @@ class ParentDetailScreen extends ConsumerWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                const SectionTitle('历史记录', '点开可查看原笔迹与批改结果'),
+                const SizedBox(height: 18),
+                const SectionTitle('历史记录', '点开可查看整组的原笔迹与批改结果'),
                 if (history.isEmpty)
                   const Panel(
                     child: ListTile(title: Text('还没有提交过练习。')),

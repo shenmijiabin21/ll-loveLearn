@@ -23,6 +23,21 @@ class Settings(BaseSettings):
     # 内置管理员账号（首次启动自动创建）。密码留空则随机生成并打印到启动日志。
     admin_username: str = "admin"
     admin_password: str = ""
+    # 朗读（Kokoro-82M-v1.1-zh，ONNX int8）
+    # tts_dir 放模型/音色/词表；tts_cache_dir 放预生成的 WAV（键为 音色:文本 的 sha1）
+    tts_dir: str = "tts-assets"
+    tts_cache_dir: str = "tts-cache"
+    tts_voice: str = "zf_001"
+    # TTS 推理线程数：默认 1，避免和识别/接口抢 2 核机器的 CPU
+    tts_threads: int = 1
+    # 运行时模型：int8 约 500MB（默认）；model.onnx 是 fp32，实测 900MB，
+    # 只建议离线批量生成时用（--model model.onnx）
+    tts_model: str = "model_int8.onnx"
+    # 零相位低通截止频率，削掉 int8 量化嘶声；0 表示不做
+    tts_lowpass_hz: int = 11000
+    # 未命中缓存时是否现场合成：默认关（返回 404，让客户端立刻退回浏览器语音）。
+    # 批量脚本负责写缓存，接口只读，保证听到的都是 fp32 生成的版本。
+    tts_on_demand: bool = False
 
 
 settings = Settings()

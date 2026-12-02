@@ -13,7 +13,16 @@ bool get hasMobileServices =>
     (defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.android);
 
+/// 从服务端取朗读音频（Kokoro 中文语音）；拿不到就返回 null，
+/// 调用方退回浏览器自带的 speechSynthesis。
+typedef AudioFetcher = Future<Uint8List?> Function(String text);
+
 class Speech {
+  Speech({this.audio});
+
+  /// 服务端朗读；为空或失败时用浏览器/系统语音兜底
+  final AudioFetcher? audio;
+
   FlutterTts? _tts;
   bool _initialized = false;
 
@@ -58,7 +67,28 @@ class Speech {
   }
 
   // 网页端必须同步触发浏览器语音：await 会丢掉用户手势，移动端浏览器会静音。
-  Future<bool> _playWeb(String text) async => bridge.speak(text);
+  //
+  // 优先播放服务端合成的 Kokoro 音频（比浏览器 TTS 自然得多）：
+  // 拿音频要走网络，手势不会同步保留，但用户点过页面后浏览器通常已解锁播放；
+  // 若被拦（自动播放策略）或 4 秒还没回来，就退回浏览器语音，保证一定有声音。
+  Future<bool> _playWeb(String text) async {
+    final fetcher = audio;
+    if (fetcher != null) {
+      try {
+        final bytes = await fetcher(
+          text,
+        ).timeout(const Duration(seconds: 4));
+        if (bytes != null &&
+            bytes.isNotEmpty &&
+            await bridge.playAudioBytes(bytes)) {
+          return true;
+        }
+      } on Object {
+        // 超时或网络错误：继续走下面的浏览器语音
+      }
+    }
+    return bridge.speak(text);
+  }
 
   Future<void> stop() async {
     if (kIsWeb) {

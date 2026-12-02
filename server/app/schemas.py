@@ -180,6 +180,8 @@ class PresenceIn(BaseModel):
     active_seconds: int = Field(default=0, ge=0, le=86_400 * 7)
     # 今天这一组是否已经提交完成
     done: bool = False
+    # 是否还在默写页（点回首页后为 False）
+    in_practice: bool = True
 
 
 class PresenceOut(BaseModel):
@@ -195,4 +197,72 @@ class PresenceOut(BaseModel):
     away_seconds: int = 0
     active_seconds: int = 0
     done: bool = False
+    in_practice: bool = True
     last_seen_at: Optional[datetime] = None
+
+
+# —— 家长端统计 ——
+
+
+class VerdictTallyOut(BaseModel):
+    total: int = 0
+    correct: int = 0
+    wrong: int = 0
+    blank: int = 0
+    pending: int = 0
+    accuracy: Optional[int] = None
+
+
+class PracticeStatOut(VerdictTallyOut):
+    id: str = ""
+    date: str = ""
+    kind: str = ""
+
+
+class WordStatOut(VerdictTallyOut):
+    phrase: str = ""
+    attempts: int = 0
+    last_date: str = ""
+
+
+class CharStatOut(VerdictTallyOut):
+    char: str = ""
+    attempts: int = 0
+    last_date: str = ""
+    phrases: list[str] = Field(default_factory=list)
+
+
+class ChildAnalyticsOut(BaseModel):
+    child_id: uuid.UUID
+    child_name: str
+    today: str
+    practice_days: int = 0
+    totals: VerdictTallyOut
+    # 最近一组（家长口中的「本次练习」）；还没练过则为 null
+    last: Optional[PracticeStatOut] = None
+    practices: list[PracticeStatOut]
+    words: list[WordStatOut]
+    chars: list[CharStatOut]
+
+
+class AttemptOut(BaseModel):
+    date: str
+    practice_id: str = ""
+    kind: str = ""
+    phrase: str = ""
+    # 按单字查看时，这个字在词语里的位置（0 起）
+    char_index: Optional[int] = None
+    verdict: str = "pending"
+    automatic: Optional[str] = None
+    override: Optional[str] = None
+    cell_verdicts: list[str] = Field(default_factory=list)
+    # 逐字笔迹：字 → 笔画 → 点 [x, y, t]（四层，别写成三层）
+    cells: list[list[list[list[float]]]] = Field(default_factory=list)
+    practice_index: int = 0
+    practice_total: int = 0
+
+
+class AttemptsOut(BaseModel):
+    phrase: Optional[str] = None
+    char: Optional[str] = None
+    attempts: list[AttemptOut]

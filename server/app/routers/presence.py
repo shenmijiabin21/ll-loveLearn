@@ -50,6 +50,7 @@ def to_out(child: Child, row: Presence | None, day: str) -> PresenceOut:
             "away_seconds": row.away_seconds or 0,
             "active_seconds": row.active_seconds or 0,
             "done": bool(row.done),
+            "in_practice": bool(getattr(row, "in_practice", True)),
             "last_seen_at": row.last_seen_at,
         }
     )
@@ -78,6 +79,7 @@ async def report_presence(
     row.last_seen_at = now
     row.practice_id = body.practice_id
     row.done = body.done
+    row.in_practice = body.in_practice
 
     # 换了一次练习：落笔时间清零，避免上组练习的笔迹把新练习判成 practicing
     if body.practice_id != previous_practice:

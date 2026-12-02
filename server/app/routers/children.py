@@ -21,12 +21,10 @@ from ..schemas import (
     ResetOut,
     SummaryRecentOut,
 )
+from ..stats import VERDICTS, answers, kind, records, tally, verdict
 
 router = APIRouter(prefix="/children", tags=["children"])
 
-VERDICTS = ("correct", "wrong", "blank", "pending")
-KIND_DAILY = "每日听写"
-KIND_REVIEW = "重点复习"
 RECENT_LIMIT = 20
 
 
@@ -67,45 +65,6 @@ def _today() -> str:
     return date.today().isoformat()
 
 
-def _records(payload: Any) -> list[dict]:
-    if not isinstance(payload, dict):
-        return []
-    history = payload.get("history")
-    if not isinstance(history, list):
-        return []
-    return [item for item in history if isinstance(item, dict)]
-
-
-def _answers(record: dict) -> list[dict]:
-    answers = record.get("answers")
-    if not isinstance(answers, list):
-        return []
-    return [item for item in answers if isinstance(item, dict)]
-
-
-def _verdict(answer: dict) -> Optional[str]:
-    # override 优先于 automatic，与客户端 Answer.verdict 一致
-    value = answer.get("override")
-    if not value:
-        value = answer.get("automatic")
-    return value if isinstance(value, str) else None
-
-
-def _tally(record: dict) -> dict:
-    counts = {verdict: 0 for verdict in VERDICTS}
-    answers = _answers(record)
-    for answer in answers:
-        verdict = _verdict(answer)
-        if verdict in counts:
-            counts[verdict] += 1
-    counts["total"] = len(answers)
-    return counts
-
-
-def _kind(record: dict) -> str:
-    return KIND_DAILY if record.get("daily") else KIND_REVIEW
-
-
 @router.get("/{child_id}/summary", response_model=ChildSummaryOut)
 async def child_summary(
     child_id: str,
@@ -116,31 +75,33 @@ async def child_summary(
     ensure_child_access(child, user)
 
     journal = await db.scalar(select(Journal).where(Journal.child_id == child.id))
-    records = _records(journal.payload if journal is not None else None)
+    items = records(journal.payload if journal is not None else None)
 
-    totals = {verdict: 0 for verdict in VERDICTS}
+    totals = {name: 0 for name in VERDICTS}
     total_questions = 0
     days: set[str] = set()
-    for record in records:
-        tally = _tally(record)
-        total_questions += tally["total"]
-        for verdict in VERDICTS:
-            totals[verdict] += tally[verdict]
+    for record in items:
+        counts = tally(record)
+        total_questions += counts["total"]
+        for name in VERDICTS:
+            totals[name] += counts[name]
         day = record.get("date")
         if isinstance(day, str) and day:
             days.add(day)
 
-    ordered = sorted(records, key=lambda item: str(item.get("date") or ""), reverse=True)
+    ordered = sorted(
+        items, key=lambda item: str(item.get("date") or ""), reverse=True
+    )
     recent = []
     for record in ordered[:RECENT_LIMIT]:
-        tally = _tally(record)
+        counts = tally(record)
         recent.append(
             SummaryRecentOut(
                 date=str(record.get("date") or ""),
-                kind=_kind(record),
-                total=tally["total"],
-                correct=tally["correct"],
-                pending=tally["pending"],
+                kind=kind(record),
+                total=counts["total"],
+                correct=counts["correct"],
+                pending=counts["pending"],
             )
         )
 

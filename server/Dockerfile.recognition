@@ -1,7 +1,7 @@
 FROM ll-base:latest
 WORKDIR /app
-COPY requirements.txt requirements-recognition.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-recognition.txt
+COPY requirements.txt requirements-recognition.txt requirements-tts.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-recognition.txt -r requirements-tts.txt
 
 # 把手写识别用的 rec 模型从 PP-OCRv4 换成 PP-OCRv5（mobile）。
 # 依据：用真实学生笔迹实测，v4 对形变较大的字会给出均匀分布（无法判断），
@@ -32,5 +32,6 @@ except Exception as exc:  # 下载失败则保留自带 v4，服务仍可用
 PY
 
 COPY app ./app
+COPY scripts ./scripts
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -27,6 +27,21 @@ class UnavailableModel extends DigitalInk {
   Future<bool> ready() async => false;
 }
 
+/// 测试里的语音桩：记录读题内容，不碰真实 TTS（VM 上没有平台通道，
+/// 调用会一直挂着，会把「正在播放」状态卡住）。
+class RecordingSpeech extends Speech {
+  final List<String> spoken = [];
+
+  @override
+  Future<bool> play(String text) async {
+    spoken.add(text);
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
 /// 这个测试验证的是提交流程与界面，识别器本身不该介入。
 /// 真实 DigitalInk.grade 是异步的，在 widget 测试的 fake async 环境里
 /// 不一定能被 pumpAndSettle 驱动完，会让提交停在 await 上。
@@ -60,12 +75,14 @@ void main() {
     await tester.runAsync(() => SentenceBook.load());
     final store = JournalStore(MemorySlots());
     final controller = await tester.runAsync(() => Controller.load(store));
+    final speech = RecordingSpeech();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           startup.overrideWith((ref) async => controller!),
           inkProvider.overrideWithValue(UnavailableModel()),
           graderProvider.overrideWithValue(ImmediateGrader()),
+          speechProvider.overrideWithValue(speech),
         ],
         child: const DictationApp(),
       ),
@@ -74,6 +91,9 @@ void main() {
     expect(find.text('今日听写'), findsOneWidget);
     await tester.tap(find.text('开始听写'));
     await tester.pumpAndSettle();
+    // 进页面自动读题（不用先点「播放题目」）
+    expect(speech.spoken, hasLength(1));
+    expect(speech.spoken.first, contains('请写这句话里的词语'));
     // 默写整个词语：每个字一个田字格，格子上方显示该字的拼音
     final prompt = controller!.data.draft!.answers.first.question.prompt;
     expect(find.byType(InkBoard), findsNWidgets(prompt.letters.length));
@@ -100,6 +120,12 @@ void main() {
 
     await tester.tap(find.widgetWithText(ChoiceChip, '5'));
     await tester.pumpAndSettle();
+    // 换题也会自动读新题（进页面一次、退出再进一次、换题一次）
+    expect(speech.spoken, hasLength(3));
+    expect(
+      speech.spoken.last,
+      contains(controller.data.draft!.answers.last.question.prompt.phrase),
+    );
     // 限定到页面按钮（弹窗里同名按钮只在点击后出现），
     // 顺带断言此刻仍在作答页。
     expect(find.byType(AlertDialog), findsNothing);

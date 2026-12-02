@@ -6,6 +6,7 @@
 判定顺序（先命中先返回）：
     offline    最后心跳距今 > OFFLINE_AFTER，说明页面已经没了
     done       今天这一组已经提交完成
+    paused     页面还开着，但已经离开默写页（例如孩子点回了首页）
     away       页面不可见（切标签页 / 最小化）
     idle       页面可见但很久没落笔，多用来抓「开着页面在干别的事」
     practicing 其余情况
@@ -14,7 +15,7 @@
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-PresenceState = Literal["practicing", "idle", "away", "done", "offline"]
+PresenceState = Literal["practicing", "idle", "away", "paused", "done", "offline"]
 
 # 心跳超时：客户端每 30 秒至少上报一次，留 3 倍余量，
 # 避免一次网络抖动就把家长端的「正在练习」闪成「不在页面」。
@@ -48,6 +49,7 @@ def derive_state(
     last_stroke_at: Optional[datetime],
     away_since: Optional[datetime],
     done: bool = False,
+    in_practice: bool = True,
     now: Optional[datetime] = None,
 ) -> tuple[PresenceState, Optional[int], Optional[int]]:
     """返回 (状态, 在线秒数, 离开秒数)。后两者可能为 None。"""
@@ -59,6 +61,11 @@ def derive_state(
 
     if done:
         return "done", int(since_seen), 0
+
+    # 孩子点了「返回首页」：页面还活着，但已经不在默写页了。
+    # 客户端上报的是素材（我在不在默写页），结论仍由服务端给出。
+    if not in_practice:
+        return "paused", int(since_seen), 0
 
     if away_since is not None:
         return "away", int(since_seen), int(_elapsed(now, away_since) or 0)
@@ -79,6 +86,7 @@ def derive_from_row(row, now: Optional[datetime] = None):
         last_stroke_at=row.last_stroke_at,
         away_since=row.away_since,
         done=bool(getattr(row, "done", False)),
+        in_practice=bool(getattr(row, "in_practice", True)),
         now=now,
     )
 

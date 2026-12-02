@@ -88,7 +88,14 @@ class _PracticePageState extends ConsumerState<PracticePage>
     _controller = ref.read(controllerProvider);
     _presence = ref.read(presenceProvider);
     // 已提交的练习只是回看，不需要上报「正在练习」
-    if (!practice.submitted) _presence?.start(practice.id);
+    if (!practice.submitted) {
+      _presence?.start(practice.id);
+      // 进页面就自动读一遍题：孩子不用先找「播放题目」按钮。
+      // 放到首帧之后播，避免和布局、语音初始化抢同一帧。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_play(announce: false));
+      });
+    }
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -127,15 +134,19 @@ class _PracticePageState extends ConsumerState<PracticePage>
     _save();
     // 换题立刻同步给家长端，不必等下一次心跳
     _presence?.flushNow();
+    // 换题后自动读新题目
+    unawaited(_play(announce: false));
   }
 
-  Future<void> _play() async {
+  /// 读题。[announce] 为 false 时不弹「语音不可用」提示——
+  /// 自动播放失败不该打断孩子，手动点「播放题目」时才需要提示。
+  Future<void> _play({bool announce = true}) async {
     final prompt = answer.question.prompt;
     setState(() => _playing = true);
     final played = await _speech.play(prompt.speech);
     if (!mounted) return;
     setState(() => _playing = false);
-    if (played) return;
+    if (played || !announce) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(

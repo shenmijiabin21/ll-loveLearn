@@ -52,6 +52,54 @@ void stopSpeak() {
   try {
     web.window.speechSynthesis.cancel();
   } catch (_) {}
+  stopAudio();
+}
+
+web.HTMLAudioElement? _audio;
+
+/// 播放服务端合成的 WAV（Kokoro）。返回是否真的开始播放——
+/// 浏览器的自动播放策略可能拒绝，调用方据此退回 speechSynthesis。
+Future<bool> playAudioBytes(Uint8List bytes) async {
+  stopAudio();
+  try {
+    final blob = web.Blob(
+      [bytes.toJS].toJS,
+      web.BlobPropertyBag(type: 'audio/wav'),
+    );
+    final url = web.URL.createObjectURL(blob);
+    final audio = web.document.createElement('audio') as web.HTMLAudioElement;
+    audio.src = url;
+    _audio = audio;
+    try {
+      await audio.play().toDart;
+    } on Object {
+      // NotAllowedError：没有用户手势，自动播放被拦
+      web.URL.revokeObjectURL(url);
+      _audio = null;
+      return false;
+    }
+    audio.addEventListener(
+      'ended',
+      ((web.Event event) {
+        web.URL.revokeObjectURL(url);
+        if (identical(_audio, audio)) _audio = null;
+      }).toJS,
+    );
+    return true;
+  } catch (_) {
+    _audio = null;
+    return false;
+  }
+}
+
+void stopAudio() {
+  final audio = _audio;
+  _audio = null;
+  if (audio == null) return;
+  try {
+    audio.pause();
+    audio.removeAttribute('src');
+  } catch (_) {}
 }
 
 void downloadBytes(String filename, String mimeType, Uint8List bytes) {
